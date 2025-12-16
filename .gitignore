@@ -1,0 +1,43 @@
+# PDI Project - Gitignore Principal
+
+# Imagens (não salvar no git)
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.gif
+*.tiff
+
+# Modelos treinados (muito grandes)
+*.h5
+*.tflite
+*.pb
+*.ckpt
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+env/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Logs
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Dataset
+dataset/
+fotos/
+imagens/

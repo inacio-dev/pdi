@@ -1,0 +1,82 @@
+# FACE_RECOGNITION_TRAINING - Gitignore
+
+# Dataset (imagens não devem ir para o git)
+dataset/
+*.jpg
+*.jpeg
+*.png
+*.bmp
+
+# Modelos treinados (muito grandes para git)
+models/
+*.h5
+*.tflite
+*.pb
+*.ckpt
+*.pth
+*.pt
+
+# Checkpoints de treinamento
+checkpoints/
+*.ckpt
+*.hdf5
+
+# Resultados de PDI
+pdi_results/
+*.png
+*.jpg
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
+
+# Logs e outputs
+*.log
+logs/
+*.out
+
+# Visualizações
+*.png
+*.pdf
+training_history_*.png
+pdi_techniques_*.png
+
+# Cache
+.cache/
+*.cache
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
