@@ -1,0 +1,25 @@
+# Dependências para treinamento de reconhecimento de placas
+# Instale com: pip install -r requirements.txt
+
+# Deep Learning
+tensorflow[and-cuda]
+keras>=2.10.0
+
+# Processamento de imagens
+Pillow>=9.0.0
+numpy>=1.21.0
+opencv-python>=4.5.0
+
+# Machine Learning
+scikit-learn>=1.0.0
+
+# Visualização
+matplotlib>=3.5.0
+seaborn>=0.11.0
+
+# Utilitários
+tqdm>=4.60.0
+
+# Opcional (melhora geração sintética)
+scipy>=1.7.0
+pyserial

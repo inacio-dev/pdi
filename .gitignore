@@ -1,43 +1,45 @@
-# PDI Project - Gitignore Principal
+# Dataset (muito grande para git)
+dataset/
 
-# Imagens (não salvar no git)
-*.jpg
-*.jpeg
-*.png
-*.bmp
-*.gif
-*.tiff
-
-# Modelos treinados (muito grandes)
-*.h5
-*.tflite
-*.pb
-*.ckpt
+# Fontes (cada um baixa as suas)
+fonts/
 
 # Python
 __pycache__/
 *.py[cod]
 *$py.class
+*.so
+.Python
 venv/
 env/
-*.egg-info/
+.venv/
+ENV/
 
 # Jupyter
 .ipynb_checkpoints/
-
-# Logs
-*.log
+*.ipynb
 
 # IDE
-.vscode/
 .idea/
+.vscode/
 *.swp
+*.swo
+*~
 
 # OS
 .DS_Store
 Thumbs.db
 
-# Dataset
-dataset/
-fotos/
-imagens/
+# Temporarios
+*.tmp
+*.temp
+*.log
+
+# Logs do TensorBoard (opcional, pode remover se quiser manter)
+models/logs/
+
+# Historico de treinamento (opcional)
+models/*.npy
+
+comandos.txt
+CLAUDE.md
