@@ -1,25 +1,32 @@
 /**
  * ============================================================================
- * ESP32 OCR - Reconhecimento de Caracteres Manuscritos
+ * ESP32 OCR - Reconhecimento e Contagem de Múltiplos Caracteres Manuscritos
  * ============================================================================
  *
  * DESCRIÇÃO:
  * ----------
- * Sistema de OCR que reconhece caracteres desenhados em uma interface web.
- * O usuário desenha em um canvas 680x680, a imagem é enviada para o ESP32
- * que realiza TODO o pré-processamento e classificação usando TensorFlow Lite.
+ * Sistema de OCR que reconhece e conta múltiplos caracteres desenhados em
+ * uma interface web. O usuário desenha em um canvas 680x680, a imagem é
+ * enviada para o ESP32 que realiza TODO o pré-processamento e inferência
+ * usando TensorFlow Lite.
  *
- * ARQUITETURA:
- * ------------
+ * ARQUITETURA (v4.0 - Multi-Char Counting):
+ * -----------------------------------------
  * 1. Interface Web (HTML/JS) - Canvas 680x680 para desenho
  * 2. WebSocket - Comunicação binária entre browser e ESP32
  * 3. Pré-processamento (ESP32) - Resize, grayscale, normalização
- * 4. Inferência (TFLite) - CNN para classificação
- * 5. Resposta JSON - Caractere + confiança + tempo
+ * 4. Inferência (TFLite) - CNN regressão multi-output (36 valores)
+ * 5. Resposta JSON - Contagem de cada caractere + tempo
  *
  * FLUXO DE DADOS:
  * ---------------
  * Browser (680x680 RGBA) --WebSocket--> ESP32 (preprocessing) --> TFLite --> JSON
+ *
+ * SAÍDA DO MODELO:
+ * ----------------
+ * - 36 valores sigmóide [0, 1] representando contagem normalizada
+ * - Cada valor: count_normalizado = count_real / MAX_COUNT
+ * - Para obter contagem: round(valor * MAX_COUNT)
  *
  * TÉCNICAS DE PDI UTILIZADAS:
  * ---------------------------
@@ -35,6 +42,7 @@
  *
  * AUTOR: Projeto PDI
  * DATA: 2024
+ * VERSÃO: 4.0 (Multi-Char Counting)
  */
 
 #include <WiFi.h>
@@ -53,15 +61,15 @@
 // Modelo treinado (gerado pelo script Python)
 #include "ocr_model.h"
 
-// OCR_CLASSES definido em ocr_model.h
+// OCR_CLASSES, OCR_NUM_CLASSES, OCR_MAX_COUNT definidos em ocr_model.h
 
 // ============================================================================
 // CONFIGURAÇÕES
 // ============================================================================
 
 // --- WiFi ---
-const char* WIFI_SSID = "ORBE-IPHONE DE LUCAS ";
-const char* WIFI_PASS = "Valentina.2025";
+const char* WIFI_SSID = "CARLOS ADP_2.4G";
+const char* WIFI_PASS = "12991308";
 
 // --- Imagem ---
 #define INPUT_WIDTH   680   // Largura do canvas web
@@ -101,626 +109,76 @@ unsigned long totalInferences = 0;
 unsigned long totalInferenceTime = 0;
 
 // ============================================================================
-// PÁGINA WEB (HTML + CSS + JavaScript)
+// PÁGINA WEB (HTML + CSS + JavaScript) - Interface Multi-Char Counting (Minified)
 // ============================================================================
 
 const char HTML_PAGE[] PROGMEM = R"rawliteral(
-<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ESP32 OCR - Reconhecimento de Caracteres</title>
-    <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
-            min-height: 100vh;
-            padding: 20px;
-            display: flex;
-            justify-content: center;
-            align-items: flex-start;
-        }
-
-        .container {
-            display: flex;
-            gap: 30px;
-            max-width: 1200px;
-            flex-wrap: wrap;
-            justify-content: center;
-        }
-
-        .panel {
-            background: white;
-            border-radius: 20px;
-            padding: 25px;
-            box-shadow: 0 10px 40px rgba(0,0,0,0.3);
-        }
-
-        .draw-panel {
-            width: 730px;
-        }
-
-        .result-panel {
-            width: 350px;
-        }
-
-        h1 {
-            color: #1e3c72;
-            font-size: 1.8em;
-            margin-bottom: 5px;
-            text-align: center;
-        }
-
-        h2 {
-            color: #1e3c72;
-            font-size: 1.3em;
-            margin-bottom: 15px;
-            padding-bottom: 10px;
-            border-bottom: 2px solid #e0e0e0;
-        }
-
-        .subtitle {
-            color: #666;
-            text-align: center;
-            margin-bottom: 20px;
-            font-size: 0.95em;
-        }
-
-        /* Canvas de desenho */
-        .canvas-wrapper {
-            position: relative;
-            margin: 0 auto;
-            width: 680px;
-            height: 680px;
-        }
-
-        #drawCanvas {
-            border: 3px solid #1e3c72;
-            border-radius: 15px;
-            background: white;
-            cursor: crosshair;
-            touch-action: none;
-            display: block;
-        }
-
-        .loading-overlay {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            background: rgba(255,255,255,0.8);
-            display: none;
-            justify-content: center;
-            align-items: center;
-            border-radius: 15px;
-            flex-direction: column;
-        }
-
-        .loading-overlay.active {
-            display: flex;
-        }
-
-        .spinner {
-            width: 60px;
-            height: 60px;
-            border: 5px solid #e0e0e0;
-            border-top-color: #1e3c72;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-        }
-
-        @keyframes spin {
-            to { transform: rotate(360deg); }
-        }
-
-        .loading-text {
-            margin-top: 15px;
-            color: #1e3c72;
-            font-weight: bold;
-        }
-
-        /* Botões */
-        .buttons {
-            display: flex;
-            gap: 15px;
-            margin-top: 20px;
-            justify-content: center;
-        }
-
-        button {
-            padding: 15px 35px;
-            font-size: 1.1em;
-            border: none;
-            border-radius: 30px;
-            cursor: pointer;
-            transition: all 0.3s ease;
-            font-weight: 600;
-        }
-
-        button:hover {
-            transform: translateY(-3px);
-            box-shadow: 0 8px 25px rgba(0,0,0,0.2);
-        }
-
-        button:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-            transform: none;
-        }
-
-        #clearBtn {
-            background: linear-gradient(135deg, #e74c3c 0%, #c0392b 100%);
-            color: white;
-        }
-
-        /* Resultado principal */
-        .main-result {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            border-radius: 20px;
-            padding: 30px;
-            text-align: center;
-            color: white;
-            margin-bottom: 20px;
-        }
-
-        .result-char {
-            font-size: 6em;
-            font-weight: bold;
-            text-shadow: 3px 3px 6px rgba(0,0,0,0.3);
-            line-height: 1;
-        }
-
-        .result-label {
-            font-size: 0.9em;
-            opacity: 0.9;
-            margin-top: 5px;
-        }
-
-        /* Métricas */
-        .metrics {
-            display: grid;
-            gap: 15px;
-        }
-
-        .metric-card {
-            background: #f8f9fa;
-            border-radius: 12px;
-            padding: 15px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .metric-label {
-            color: #666;
-            font-size: 0.9em;
-        }
-
-        .metric-value {
-            font-size: 1.4em;
-            font-weight: bold;
-            color: #1e3c72;
-        }
-
-        /* Barra de confiança */
-        .confidence-section {
-            margin-top: 20px;
-        }
-
-        .confidence-bar-bg {
-            background: #e0e0e0;
-            border-radius: 10px;
-            height: 25px;
-            overflow: hidden;
-            margin-top: 10px;
-        }
-
-        .confidence-bar-fill {
-            height: 100%;
-            border-radius: 10px;
-            transition: width 0.5s ease, background 0.5s ease;
-            display: flex;
-            align-items: center;
-            justify-content: flex-end;
-            padding-right: 10px;
-            color: white;
-            font-weight: bold;
-            font-size: 0.85em;
-        }
-
-        /* Top 3 predições */
-        .top-predictions {
-            margin-top: 20px;
-        }
-
-        .prediction-item {
-            display: flex;
-            align-items: center;
-            padding: 10px;
-            background: #f8f9fa;
-            border-radius: 8px;
-            margin-bottom: 8px;
-        }
-
-        .prediction-rank {
-            width: 30px;
-            height: 30px;
-            background: #1e3c72;
-            color: white;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: bold;
-            margin-right: 12px;
-        }
-
-        .prediction-char {
-            font-size: 1.5em;
-            font-weight: bold;
-            width: 40px;
-        }
-
-        .prediction-bar {
-            flex: 1;
-            height: 20px;
-            background: #e0e0e0;
-            border-radius: 10px;
-            overflow: hidden;
-            margin: 0 10px;
-        }
-
-        .prediction-bar-fill {
-            height: 100%;
-            background: linear-gradient(90deg, #667eea, #764ba2);
-            border-radius: 10px;
-            transition: width 0.3s ease;
-        }
-
-        .prediction-percent {
-            width: 50px;
-            text-align: right;
-            font-weight: bold;
-            color: #1e3c72;
-        }
-
-        /* Status */
-        .status-bar {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 10px;
-            margin-top: 15px;
-            padding: 10px;
-            background: #f0f0f0;
-            border-radius: 10px;
-            font-size: 0.9em;
-        }
-
-        .status-dot {
-            width: 12px;
-            height: 12px;
-            border-radius: 50%;
-            background: #e74c3c;
-        }
-
-        .status-dot.connected {
-            background: #27ae60;
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <!-- Painel de Desenho -->
-        <div class="panel draw-panel">
-            <h1>✏️ ESP32 OCR</h1>
-            <p class="subtitle">Desenhe um caractere (0-9 ou A-Z) no canvas abaixo</p>
-
-            <div class="canvas-wrapper">
-                <canvas id="drawCanvas" width="680" height="680"></canvas>
-                <div class="loading-overlay" id="loadingOverlay">
-                    <div class="spinner"></div>
-                    <div class="loading-text">Processando...</div>
-                </div>
-            </div>
-
-            <div class="buttons">
-                <button id="clearBtn">🗑️ Limpar Canvas</button>
-            </div>
-
-            <div class="status-bar">
-                <div class="status-dot" id="statusDot"></div>
-                <span id="statusText">Conectando ao ESP32...</span>
-            </div>
-        </div>
-
-        <!-- Painel de Resultados -->
-        <div class="panel result-panel">
-            <h2>📊 Resultado</h2>
-
-            <div class="main-result">
-                <div class="result-char" id="resultChar">?</div>
-                <div class="result-label">Caractere Reconhecido</div>
-            </div>
-
-            <div class="metrics">
-                <div class="metric-card">
-                    <span class="metric-label">Confiança</span>
-                    <span class="metric-value" id="confidenceValue">--%</span>
-                </div>
-                <div class="metric-card">
-                    <span class="metric-label">Tempo de Inferência</span>
-                    <span class="metric-value" id="inferenceTime">-- ms</span>
-                </div>
-                <div class="metric-card">
-                    <span class="metric-label">Tempo Total</span>
-                    <span class="metric-value" id="totalTime">-- ms</span>
-                </div>
-            </div>
-
-            <div class="confidence-section">
-                <h2>📈 Nível de Confiança</h2>
-                <div class="confidence-bar-bg">
-                    <div class="confidence-bar-fill" id="confidenceBar" style="width: 0%"></div>
-                </div>
-            </div>
-
-            <div class="top-predictions">
-                <h2>🏆 Top 3 Predições</h2>
-                <div id="topPredictions">
-                    <div class="prediction-item">
-                        <div class="prediction-rank">1</div>
-                        <div class="prediction-char">-</div>
-                        <div class="prediction-bar"><div class="prediction-bar-fill" style="width:0%"></div></div>
-                        <div class="prediction-percent">--%</div>
-                    </div>
-                    <div class="prediction-item">
-                        <div class="prediction-rank">2</div>
-                        <div class="prediction-char">-</div>
-                        <div class="prediction-bar"><div class="prediction-bar-fill" style="width:0%"></div></div>
-                        <div class="prediction-percent">--%</div>
-                    </div>
-                    <div class="prediction-item">
-                        <div class="prediction-rank">3</div>
-                        <div class="prediction-char">-</div>
-                        <div class="prediction-bar"><div class="prediction-bar-fill" style="width:0%"></div></div>
-                        <div class="prediction-percent">--%</div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        // ====================================================================
-        // VARIÁVEIS GLOBAIS
-        // ====================================================================
-        const canvas = document.getElementById('drawCanvas');
-        const ctx = canvas.getContext('2d');
-        const loadingOverlay = document.getElementById('loadingOverlay');
-
-        let isDrawing = false;
-        let ws = null;
-        let canSend = true;  // Controle para enviar apenas quando receber resposta
-        let sendTimeout = null;
-        let lastSendTime = 0;
-
-        // ====================================================================
-        // INICIALIZAÇÃO DO CANVAS
-        // ====================================================================
-        ctx.fillStyle = 'white';
-        ctx.fillRect(0, 0, 680, 680);
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'black';
-        ctx.lineWidth = 25;  // Traço grosso para melhor reconhecimento
-
-        // ====================================================================
-        // WEBSOCKET - Comunicação com ESP32
-        // ====================================================================
-        function connectWebSocket() {
-            ws = new WebSocket('ws://' + window.location.hostname + ':81');
-
-            ws.onopen = () => {
-                document.getElementById('statusDot').classList.add('connected');
-                document.getElementById('statusText').textContent = 'Conectado ao ESP32';
-                canSend = true;
-            };
-
-            ws.onclose = () => {
-                document.getElementById('statusDot').classList.remove('connected');
-                document.getElementById('statusText').textContent = 'Desconectado - Reconectando...';
-                canSend = false;
-                setTimeout(connectWebSocket, 2000);
-            };
-
-            ws.onmessage = (event) => {
-                // Recebeu resposta - pode enviar novamente
-                canSend = true;
-                loadingOverlay.classList.remove('active');
-
-                try {
-                    const data = JSON.parse(event.data);
-                    updateResults(data);
-                } catch(e) {
-                    console.error('Erro ao processar resposta:', e);
-                }
-            };
-
-            ws.onerror = (error) => {
-                console.error('WebSocket error:', error);
-            };
-        }
-
-        connectWebSocket();
-
-        // ====================================================================
-        // FUNÇÕES DE DESENHO
-        // ====================================================================
-        function getPosition(e) {
-            const rect = canvas.getBoundingClientRect();
-            const scaleX = canvas.width / rect.width;
-            const scaleY = canvas.height / rect.height;
-            const clientX = e.clientX || (e.touches && e.touches[0].clientX);
-            const clientY = e.clientY || (e.touches && e.touches[0].clientY);
-            return {
-                x: (clientX - rect.left) * scaleX,
-                y: (clientY - rect.top) * scaleY
-            };
-        }
-
-        function startDrawing(e) {
-            isDrawing = true;
-            const pos = getPosition(e);
-            ctx.beginPath();
-            ctx.moveTo(pos.x, pos.y);
-            e.preventDefault();
-        }
-
-        function draw(e) {
-            if (!isDrawing) return;
-            const pos = getPosition(e);
-            ctx.lineTo(pos.x, pos.y);
-            ctx.stroke();
-            e.preventDefault();
-
-            // Agenda envio após parar de desenhar (debounce de 1s)
-            clearTimeout(sendTimeout);
-            sendTimeout = setTimeout(sendImage, 1000);
-        }
-
-        function stopDrawing() {
-            if (isDrawing) {
-                isDrawing = false;
-                ctx.closePath();
-            }
-        }
-
-        // Event listeners - Mouse
-        canvas.addEventListener('mousedown', startDrawing);
-        canvas.addEventListener('mousemove', draw);
-        canvas.addEventListener('mouseup', stopDrawing);
-        canvas.addEventListener('mouseout', stopDrawing);
-
-        // Event listeners - Touch
-        canvas.addEventListener('touchstart', startDrawing);
-        canvas.addEventListener('touchmove', draw);
-        canvas.addEventListener('touchend', stopDrawing);
-
-        // ====================================================================
-        // ENVIO DA IMAGEM PARA ESP32
-        // ====================================================================
-        function sendImage() {
-            // Verifica se pode enviar (já recebeu resposta anterior)
-            if (!canSend || !ws || ws.readyState !== WebSocket.OPEN) {
-                return;
-            }
-
-            // Verifica intervalo mínimo de 1 segundo
-            const now = Date.now();
-            if (now - lastSendTime < 1000) {
-                return;
-            }
-
-            // Marca como enviando
-            canSend = false;
-            lastSendTime = now;
-            loadingOverlay.classList.add('active');
-
-            // Cria canvas temporário para resize 680x680 -> 64x64
-            const tempCanvas = document.createElement('canvas');
-            tempCanvas.width = 64;
-            tempCanvas.height = 64;
-            const tempCtx = tempCanvas.getContext('2d');
-
-            // Desenha a imagem redimensionada
-            tempCtx.drawImage(canvas, 0, 0, 64, 64);
-
-            // Obtém dados da imagem 64x64
-            const imageData = tempCtx.getImageData(0, 0, 64, 64);
-            const rgba = imageData.data;
-
-            // Converte para Grayscale (64x64 = 4096 bytes)
-            const grayscale = new Uint8Array(64 * 64);
-            for (let i = 0; i < 64 * 64; i++) {
-                const r = rgba[i * 4];
-                const g = rgba[i * 4 + 1];
-                const b = rgba[i * 4 + 2];
-                grayscale[i] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
-            }
-
-            // Envia via WebSocket (4096 bytes)
-            ws.send(grayscale.buffer);
-        }
-
-        // ====================================================================
-        // ATUALIZAÇÃO DOS RESULTADOS
-        // ====================================================================
-        function updateResults(data) {
-            // Resultado principal
-            document.getElementById('resultChar').textContent = data.char || '?';
-
-            // Métricas
-            const conf = data.confidence || 0;
-            document.getElementById('confidenceValue').textContent = conf.toFixed(1) + '%';
-            document.getElementById('inferenceTime').textContent = (data.inference_ms || 0) + ' ms';
-            document.getElementById('totalTime').textContent = (data.total_ms || 0) + ' ms';
-
-            // Barra de confiança com cor baseada no valor
-            const confBar = document.getElementById('confidenceBar');
-            confBar.style.width = conf + '%';
-            confBar.textContent = conf.toFixed(1) + '%';
-
-            if (conf >= 80) {
-                confBar.style.background = 'linear-gradient(90deg, #27ae60, #2ecc71)';
-            } else if (conf >= 50) {
-                confBar.style.background = 'linear-gradient(90deg, #f39c12, #f1c40f)';
-            } else {
-                confBar.style.background = 'linear-gradient(90deg, #e74c3c, #c0392b)';
-            }
-
-            // Top 3 predições
-            if (data.top3) {
-                const items = document.querySelectorAll('.prediction-item');
-                data.top3.forEach((pred, idx) => {
-                    if (items[idx]) {
-                        items[idx].querySelector('.prediction-char').textContent = pred.char;
-                        items[idx].querySelector('.prediction-bar-fill').style.width = pred.conf + '%';
-                        items[idx].querySelector('.prediction-percent').textContent = pred.conf.toFixed(1) + '%';
-                    }
-                });
-            }
-        }
-
-        // ====================================================================
-        // BOTÃO LIMPAR
-        // ====================================================================
-        document.getElementById('clearBtn').addEventListener('click', () => {
-            ctx.fillStyle = 'white';
-            ctx.fillRect(0, 0, 680, 680);
-
-            // Reset resultados
-            document.getElementById('resultChar').textContent = '?';
-            document.getElementById('confidenceValue').textContent = '--%';
-            document.getElementById('inferenceTime').textContent = '-- ms';
-            document.getElementById('totalTime').textContent = '-- ms';
-            document.getElementById('confidenceBar').style.width = '0%';
-            document.getElementById('confidenceBar').textContent = '';
-
-            const items = document.querySelectorAll('.prediction-item');
-            items.forEach(item => {
-                item.querySelector('.prediction-char').textContent = '-';
-                item.querySelector('.prediction-bar-fill').style.width = '0%';
-                item.querySelector('.prediction-percent').textContent = '--%';
-            });
-        });
-    </script>
-</body>
-</html>
+<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32 OCR</title><style>
+*{box-sizing:border-box;margin:0;padding:0}body{font-family:sans-serif;background:#1e3c72;min-height:100vh;padding:10px;display:flex;justify-content:center}
+.c{display:flex;gap:20px;flex-wrap:wrap;justify-content:center}.p{background:#fff;border-radius:15px;padding:20px;box-shadow:0 5px 20px rgba(0,0,0,.3)}
+.dp{width:720px}.rp{width:320px}h1{color:#1e3c72;font-size:1.5em;text-align:center;margin-bottom:10px}
+h2{color:#1e3c72;font-size:1.1em;margin:15px 0 10px;border-bottom:2px solid #e0e0e0;padding-bottom:5px}
+.cw{position:relative;margin:0 auto;width:680px;height:680px}
+#cv{border:3px solid #1e3c72;border-radius:10px;background:#fff;cursor:crosshair;touch-action:none;display:block}
+.lo{position:absolute;top:0;left:0;width:100%;height:100%;background:rgba(255,255,255,.8);display:none;justify-content:center;align-items:center;border-radius:10px;flex-direction:column}
+.lo.a{display:flex}.sp{width:40px;height:40px;border:4px solid #e0e0e0;border-top-color:#1e3c72;border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+btn{padding:12px 30px;font-size:1em;border:none;border-radius:20px;cursor:pointer;background:linear-gradient(135deg,#e74c3c,#c0392b);color:#fff;font-weight:600;margin-top:15px}
+.mr{background:linear-gradient(135deg,#667eea,#764ba2);border-radius:15px;padding:20px;text-align:center;color:#fff;margin-bottom:15px}
+.rt{font-size:3em;font-weight:700}.rl{font-size:.85em;opacity:.9;margin-top:5px}
+.mt{display:grid;gap:10px;margin-bottom:15px}.mc{background:#f8f9fa;border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center}
+.ml{color:#666;font-size:.85em}.mv{font-size:1.1em;font-weight:700;color:#1e3c72}
+.cl{display:flex;flex-wrap:wrap;gap:8px;min-height:50px}
+.ci{display:flex;align-items:center;background:linear-gradient(135deg,#667eea,#764ba2);border-radius:10px;padding:6px 12px;color:#fff;font-weight:700}
+.ci .ch{font-size:1.5em;margin-right:6px}.ci .ct{background:rgba(255,255,255,.3);border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;font-size:.8em}
+.nc{color:#999;font-style:italic;padding:15px;text-align:center;width:100%}
+.sb{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:12px;padding:8px;background:#f0f0f0;border-radius:8px;font-size:.85em}
+.sd{width:10px;height:10px;border-radius:50%;background:#e74c3c}.sd.cn{background:#27ae60}
+</style></head><body><div class="c">
+<div class="p dp"><h1>ESP32 OCR v4.0</h1>
+<div class="cw"><canvas id="cv" width="680" height="680"></canvas><div class="lo" id="lo"><div class="sp"></div></div></div>
+<center><btn id="clr">Limpar</btn></center>
+<div class="sb"><div class="sd" id="sd"></div><span id="st">Conectando...</span></div></div>
+<div class="p rp"><h2>Resultado</h2>
+<div class="mr"><div class="rt" id="tot">0</div><div class="rl">Caracteres</div></div>
+<div class="mt"><div class="mc"><span class="ml">Inferencia</span><span class="mv" id="ti">--</span></div>
+<div class="mc"><span class="ml">Total</span><span class="mv" id="tt">--</span></div></div>
+<h2>Encontrados</h2><div class="cl" id="cl"><div class="nc">Desenhe para detectar</div></div>
+</div></div>
+<script>
+const cv=document.getElementById('cv'),cx=cv.getContext('2d'),lo=document.getElementById('lo');
+let dr=false,ws=null,ok=true,to=null,lt=0;
+cx.fillStyle='#fff';cx.fillRect(0,0,680,680);cx.lineCap='round';cx.lineJoin='round';cx.strokeStyle='#000';cx.lineWidth=20;
+function con(){ws=new WebSocket('ws://'+location.hostname+':81');
+ws.onopen=()=>{document.getElementById('sd').classList.add('cn');document.getElementById('st').textContent='Conectado';ok=true};
+ws.onclose=()=>{document.getElementById('sd').classList.remove('cn');document.getElementById('st').textContent='Reconectando...';ok=false;setTimeout(con,2000)};
+ws.onmessage=(e)=>{ok=true;lo.classList.remove('a');try{upd(JSON.parse(e.data))}catch(x){}};
+ws.onerror=()=>{}}con();
+function gp(e){const r=cv.getBoundingClientRect(),sx=cv.width/r.width,sy=cv.height/r.height,
+cx=e.clientX||(e.touches&&e.touches[0].clientX),cy=e.clientY||(e.touches&&e.touches[0].clientY);
+return{x:(cx-r.left)*sx,y:(cy-r.top)*sy}}
+function sd(e){dr=true;const p=gp(e);cx.beginPath();cx.moveTo(p.x,p.y);e.preventDefault()}
+function mv(e){if(!dr)return;const p=gp(e);cx.lineTo(p.x,p.y);cx.stroke();e.preventDefault();clearTimeout(to);to=setTimeout(snd,1000)}
+function su(){if(dr){dr=false;cx.closePath()}}
+cv.onmousedown=sd;cv.onmousemove=mv;cv.onmouseup=su;cv.onmouseout=su;
+cv.ontouchstart=sd;cv.ontouchmove=mv;cv.ontouchend=su;
+function snd(){if(!ok||!ws||ws.readyState!==1)return;const n=Date.now();if(n-lt<1000)return;ok=false;lt=n;lo.classList.add('a');
+const tc=document.createElement('canvas');tc.width=64;tc.height=64;const tx=tc.getContext('2d');tx.drawImage(cv,0,0,64,64);
+const id=tx.getImageData(0,0,64,64).data,gs=new Uint8Array(4096);
+for(let i=0;i<4096;i++)gs[i]=Math.round(.299*id[i*4]+.587*id[i*4+1]+.114*id[i*4+2]);ws.send(gs.buffer)}
+function upd(d){document.getElementById('tot').textContent=d.total||0;
+document.getElementById('ti').textContent=(d.inference_ms||0)+' ms';
+document.getElementById('tt').textContent=(d.total_ms||0)+' ms';
+const cl=document.getElementById('cl');cl.innerHTML='';
+if(d.counts&&Object.keys(d.counts).length>0){
+Object.entries(d.counts).sort((a,b)=>b[1]-a[1]).forEach(([c,n])=>{
+const i=document.createElement('div');i.className='ci';i.innerHTML='<span class="ch">'+c+'</span><span class="ct">'+n+'</span>';cl.appendChild(i)})}
+else{cl.innerHTML='<div class="nc">Nenhum detectado</div>'}}
+document.getElementById('clr').onclick=()=>{cx.fillStyle='#fff';cx.fillRect(0,0,680,680);
+document.getElementById('tot').textContent='0';document.getElementById('ti').textContent='--';
+document.getElementById('tt').textContent='--';document.getElementById('cl').innerHTML='<div class="nc">Desenhe para detectar</div>'};
+</script></body></html>
 )rawliteral";
 
 
@@ -842,26 +300,31 @@ void prepareInput(uint8_t* image) {
 
 
 // ============================================================================
-// TÉCNICA 4: INFERÊNCIA E PÓS-PROCESSAMENTO
+// TÉCNICA 4: PROCESSAMENTO DE SAÍDA - CONTAGEM MULTI-CARACTERE
 // ============================================================================
 /**
- * Executa a inferência e processa os resultados.
+ * Processa a saída do modelo de regressão multi-output.
  *
- * O modelo retorna probabilidades (softmax) para cada classe.
- * Encontramos a classe com maior probabilidade e calculamos
- * a confiança como percentual.
+ * O modelo retorna 36 valores sigmóide [0, 1] representando
+ * a contagem normalizada de cada caractere (0-9, A-Z).
  *
- * Para modelos quantizados, precisamos dequantizar:
+ * Para obter a contagem real:
+ *   count = round(valor_sigmoid * OCR_MAX_COUNT)
+ *
+ * Para modelos quantizados int8, primeiro dequantiza:
  *   valor_float = (valor_int8 - zero_point) * scale
+ *
+ * @param counts Array de saída com contagem de cada caractere (tamanho OCR_NUM_CLASSES)
+ * @return Total de caracteres detectados
  */
-void processOutput(char* topChars, float* topConfs, int topN) {
-    // Array temporário para armazenar todas as probabilidades
-    float probs[OCR_NUM_CLASSES];
+int processOutputCounting(int* counts) {
+    // Array temporário para valores dequantizados
+    float outputs[OCR_NUM_CLASSES];
 
     if (outputTensor->type == kTfLiteFloat32) {
         float* output = outputTensor->data.f;
         for (int i = 0; i < OCR_NUM_CLASSES; i++) {
-            probs[i] = output[i];
+            outputs[i] = output[i];
         }
     } else if (outputTensor->type == kTfLiteInt8) {
         int8_t* output = outputTensor->data.int8;
@@ -869,116 +332,117 @@ void processOutput(char* topChars, float* topConfs, int topN) {
         int32_t zeroPoint = outputTensor->params.zero_point;
 
         for (int i = 0; i < OCR_NUM_CLASSES; i++) {
-            probs[i] = (output[i] - zeroPoint) * scale;
+            outputs[i] = (output[i] - zeroPoint) * scale;
         }
+        Serial.printf("  Output dequantizado (scale=%.6f, zp=%d)\n", scale, zeroPoint);
     }
 
-    // Encontra top N classes
-    for (int n = 0; n < topN; n++) {
-        int bestIdx = 0;
-        float bestProb = -1000;
+    // Converte valores normalizados para contagens
+    int total = 0;
+    for (int i = 0; i < OCR_NUM_CLASSES; i++) {
+        // Clamp para [0, 1] e multiplica por MAX_COUNT
+        float val = outputs[i];
+        if (val < 0) val = 0;
+        if (val > 1) val = 1;
 
-        for (int i = 0; i < OCR_NUM_CLASSES; i++) {
-            // Verifica se já foi selecionado
-            bool alreadySelected = false;
-            for (int j = 0; j < n; j++) {
-                if (OCR_CLASSES[i] == topChars[j]) {
-                    alreadySelected = true;
-                    break;
-                }
-            }
-
-            if (!alreadySelected && probs[i] > bestProb) {
-                bestProb = probs[i];
-                bestIdx = i;
-            }
-        }
-
-        topChars[n] = OCR_CLASSES[bestIdx];
-        topConfs[n] = bestProb * 100;  // Converte para percentual
+        // Round para inteiro
+        counts[i] = (int)(val * OCR_MAX_COUNT + 0.5f);
+        total += counts[i];
     }
+
+    return total;
 }
 
 
 // ============================================================================
-// PIPELINE COMPLETO DE PROCESSAMENTO
+// PIPELINE COMPLETO - MULTI-CHAR COUNTING
 // ============================================================================
 /**
- * Pipeline completo de processamento de imagem:
+ * Pipeline completo de processamento de imagem para contagem multi-caractere:
  *
- * 1. Recebe imagem 680x680 grayscale via WebSocket
- * 2. Redimensiona para 64x64 usando interpolação bilinear
- * 3. Normaliza para o formato esperado pelo modelo
- * 4. Executa inferência TFLite
- * 5. Processa resultados e retorna top 3 predições
+ * 1. Recebe imagem 64x64 grayscale via WebSocket
+ * 2. Normaliza para o formato esperado pelo modelo
+ * 3. Executa inferência TFLite
+ * 4. Converte saída sigmoid em contagens
+ * 5. Retorna JSON com contagem de cada caractere
  */
-void processImage(uint8_t* image, String& jsonResponse) {
+void processImageCounting(uint8_t* image, String& jsonResponse) {
     unsigned long startTime = millis();
 
     Serial.println("\n========================================");
-    Serial.println("PROCESSAMENTO DE IMAGEM");
+    Serial.println("PROCESSAMENTO - CONTAGEM MULTI-CHAR");
     Serial.println("========================================");
 
-    // --- ETAPA 1: Redimensionamento ---
-    Serial.println("1. Redimensionando 680x680 -> 64x64...");
+    // --- ETAPA 1: Preparação do Input ---
+    Serial.println("1. Preparando input para o modelo...");
     unsigned long t0 = millis();
-    resizeBilinear(image, processedImage, INPUT_WIDTH, INPUT_HEIGHT, MODEL_SIZE, MODEL_SIZE);
+    prepareInput(image);
     Serial.printf("   Tempo: %lu ms\n", millis() - t0);
 
-    // --- ETAPA 2: Preparação do Input ---
-    Serial.println("2. Preparando input para o modelo...");
-    t0 = millis();
-    prepareInput(processedImage);
-    Serial.printf("   Tempo: %lu ms\n", millis() - t0);
-
-    // --- ETAPA 3: Inferência ---
-    Serial.println("3. Executando inferência...");
+    // --- ETAPA 2: Inferência ---
+    Serial.println("2. Executando inferencia...");
     t0 = millis();
     TfLiteStatus status = interpreter->Invoke();
     unsigned long inferenceTime = millis() - t0;
 
     if (status != kTfLiteOk) {
-        Serial.println("   ERRO na inferência!");
+        Serial.println("   ERRO na inferencia!");
         jsonResponse = "{\"error\":\"inference_failed\"}";
         return;
     }
     Serial.printf("   Tempo: %lu ms\n", inferenceTime);
 
-    // --- ETAPA 4: Processamento do Output ---
-    Serial.println("4. Processando resultados...");
-    char topChars[3];
-    float topConfs[3];
-    processOutput(topChars, topConfs, 3);
+    // --- ETAPA 3: Processamento do Output ---
+    Serial.println("3. Processando contagens...");
+    int counts[OCR_NUM_CLASSES];
+    int totalChars = processOutputCounting(counts);
 
     unsigned long totalTime = millis() - startTime;
 
-    // --- ETAPA 5: Monta resposta JSON ---
-    Serial.println("5. Montando resposta...");
+    // --- ETAPA 4: Monta resposta JSON ---
+    Serial.println("4. Montando resposta...");
 
-    // Formata JSON com resultado
-    char json[256];
-    snprintf(json, sizeof(json),
-        "{\"char\":\"%c\",\"confidence\":%.1f,\"inference_ms\":%lu,\"total_ms\":%lu,"
-        "\"top3\":["
-        "{\"char\":\"%c\",\"conf\":%.1f},"
-        "{\"char\":\"%c\",\"conf\":%.1f},"
-        "{\"char\":\"%c\",\"conf\":%.1f}"
-        "]}",
-        topChars[0], topConfs[0], inferenceTime, totalTime,
-        topChars[0], topConfs[0],
-        topChars[1], topConfs[1],
-        topChars[2], topConfs[2]
-    );
+    // Inicia JSON
+    String json = "{\"counts\":{";
+    bool first = true;
+    int uniqueTypes = 0;
 
-    jsonResponse = String(json);
+    // Adiciona apenas caracteres com contagem > 0
+    for (int i = 0; i < OCR_NUM_CLASSES; i++) {
+        if (counts[i] > 0) {
+            if (!first) json += ",";
+            json += "\"";
+            json += OCR_CLASSES[i];
+            json += "\":";
+            json += String(counts[i]);
+            first = false;
+            uniqueTypes++;
+        }
+    }
+
+    // Fecha JSON com metadados
+    json += "},\"total\":";
+    json += String(totalChars);
+    json += ",\"unique_types\":";
+    json += String(uniqueTypes);
+    json += ",\"inference_ms\":";
+    json += String(inferenceTime);
+    json += ",\"total_ms\":";
+    json += String(totalTime);
+    json += "}";
+
+    jsonResponse = json;
 
     // Log do resultado
     Serial.println("----------------------------------------");
-    Serial.printf("RESULTADO: '%c' (%.1f%%)\n", topChars[0], topConfs[0]);
-    Serial.printf("Top 3: %c(%.1f%%), %c(%.1f%%), %c(%.1f%%)\n",
-                  topChars[0], topConfs[0],
-                  topChars[1], topConfs[1],
-                  topChars[2], topConfs[2]);
+    Serial.printf("RESULTADO: %d caracteres detectados\n", totalChars);
+    Serial.print("Contagens: ");
+    for (int i = 0; i < OCR_NUM_CLASSES; i++) {
+        if (counts[i] > 0) {
+            Serial.printf("%c=%d ", OCR_CLASSES[i], counts[i]);
+        }
+    }
+    Serial.println();
     Serial.printf("Tempo total: %lu ms\n", totalTime);
     Serial.println("========================================\n");
 
@@ -993,9 +457,9 @@ void processImage(uint8_t* image, String& jsonResponse) {
 // ============================================================================
 void printImageASCII_64x64(uint8_t* img) {
     Serial.println("\nImagem 64x64 recebida (amostragem 32x32):");
-    Serial.println("┌────────────────────────────────┐");
+    Serial.println("+--------------------------------+");
     for (int y = 0; y < 64; y += 2) {  // Amostra 1 a cada 2 linhas
-        Serial.print("│");
+        Serial.print("|");
         for (int x = 0; x < 64; x += 2) {  // Amostra 1 a cada 2 colunas
             // Média dos 4 pixels do bloco 2x2
             int sum = img[y * 64 + x] + img[y * 64 + x + 1] +
@@ -1015,18 +479,16 @@ void printImageASCII_64x64(uint8_t* img) {
                 Serial.print(" ");
             }
         }
-        Serial.println("│");
+        Serial.println("|");
     }
-    Serial.println("└────────────────────────────────┘");
+    Serial.println("+--------------------------------+");
 }
 
 
 // ============================================================================
-// PIPELINE DIRETO (imagem já em 64x64)
+// PIPELINE DIRETO (imagem já em 64x64) - MULTI-CHAR COUNTING
 // ============================================================================
 void processImageDirect(uint8_t* image, String& jsonResponse) {
-    unsigned long startTime = millis();
-
     Serial.println("\n========================================");
     Serial.println("PROCESSAMENTO DIRETO (64x64)");
     Serial.println("========================================");
@@ -1034,62 +496,8 @@ void processImageDirect(uint8_t* image, String& jsonResponse) {
     // --- Mostra ASCII da imagem ---
     printImageASCII_64x64(image);
 
-    // --- Preparação do Input ---
-    Serial.println("\n1. Preparando input...");
-    unsigned long t0 = millis();
-    prepareInput(image);
-    Serial.printf("   Tempo: %lu ms\n", millis() - t0);
-
-    // --- Inferência ---
-    Serial.println("2. Executando inferência...");
-    t0 = millis();
-    TfLiteStatus status = interpreter->Invoke();
-    unsigned long inferenceTime = millis() - t0;
-
-    if (status != kTfLiteOk) {
-        Serial.println("   ERRO na inferência!");
-        jsonResponse = "{\"error\":\"inference_failed\"}";
-        return;
-    }
-    Serial.printf("   Tempo: %lu ms\n", inferenceTime);
-
-    // --- Processamento do Output ---
-    Serial.println("3. Processando resultados...");
-    char topChars[3];
-    float topConfs[3];
-    processOutput(topChars, topConfs, 3);
-
-    unsigned long totalTime = millis() - startTime;
-
-    // --- Monta resposta JSON ---
-    char json[256];
-    snprintf(json, sizeof(json),
-        "{\"char\":\"%c\",\"confidence\":%.1f,\"inference_ms\":%lu,\"total_ms\":%lu,"
-        "\"top3\":["
-        "{\"char\":\"%c\",\"conf\":%.1f},"
-        "{\"char\":\"%c\",\"conf\":%.1f},"
-        "{\"char\":\"%c\",\"conf\":%.1f}"
-        "]}",
-        topChars[0], topConfs[0], inferenceTime, totalTime,
-        topChars[0], topConfs[0],
-        topChars[1], topConfs[1],
-        topChars[2], topConfs[2]
-    );
-
-    jsonResponse = String(json);
-
-    // Log do resultado
-    Serial.println("----------------------------------------");
-    Serial.printf("RESULTADO: '%c' (%.1f%%)\n", topChars[0], topConfs[0]);
-    Serial.printf("Top 3: %c(%.1f%%), %c(%.1f%%), %c(%.1f%%)\n",
-                  topChars[0], topConfs[0],
-                  topChars[1], topConfs[1],
-                  topChars[2], topConfs[2]);
-    Serial.printf("Tempo total: %lu ms\n", totalTime);
-    Serial.println("========================================\n");
-
-    totalInferences++;
-    totalInferenceTime += inferenceTime;
+    // Usa o pipeline de contagem
+    processImageCounting(image, jsonResponse);
 }
 
 
@@ -1154,7 +562,7 @@ void setupTFLite() {
     // Carrega modelo
     const tflite::Model* model = tflite::GetModel(ocr_model);
     if (model->version() != TFLITE_SCHEMA_VERSION) {
-        Serial.printf("ERRO: Versão do modelo incompatível (%d vs %d)\n",
+        Serial.printf("ERRO: Versao do modelo incompativel (%d vs %d)\n",
                       model->version(), TFLITE_SCHEMA_VERSION);
         return;
     }
@@ -1194,6 +602,8 @@ void setupTFLite() {
                   outputTensor->dims->data[1],
                   outputTensor->type);
     Serial.printf("  Classes: %d\n", OCR_NUM_CLASSES);
+    Serial.printf("  Max Count: %d\n", OCR_MAX_COUNT);
+    Serial.println("  Tipo: Multi-Char Counting (regressao)");
 
     modelLoaded = true;
     Serial.println("TensorFlow Lite inicializado com sucesso!");
@@ -1209,20 +619,20 @@ void setup() {
     delay(1000);
 
     Serial.println("\n");
-    Serial.println("╔════════════════════════════════════════╗");
-    Serial.println("║     ESP32 OCR - Caracteres Manuscritos  ║");
-    Serial.println("╚════════════════════════════════════════╝");
+    Serial.println("+========================================+");
+    Serial.println("|  ESP32 OCR v4.0 - Multi-Char Counting  |");
+    Serial.println("+========================================+");
     Serial.println();
 
     // --- Aloca buffers de imagem ---
     Serial.println("Alocando buffers de imagem...");
 
     if (psramFound()) {
-        Serial.printf("PSRAM disponível: %d KB\n", ESP.getPsramSize() / 1024);
+        Serial.printf("PSRAM disponivel: %d KB\n", ESP.getPsramSize() / 1024);
         inputImageBuffer = (uint8_t*)ps_malloc(INPUT_WIDTH * INPUT_HEIGHT);
         processedImage = (uint8_t*)ps_malloc(MODEL_SIZE * MODEL_SIZE);
     } else {
-        Serial.println("PSRAM não disponível, usando RAM interna");
+        Serial.println("PSRAM nao disponivel, usando RAM interna");
         inputImageBuffer = (uint8_t*)malloc(INPUT_WIDTH * INPUT_HEIGHT);
         processedImage = (uint8_t*)malloc(MODEL_SIZE * MODEL_SIZE);
     }
@@ -1326,9 +736,9 @@ void setup() {
     Serial.println("WebSocket iniciado na porta 81");
 
     // --- Pronto ---
-    Serial.println("\n╔════════════════════════════════════════╗");
-    Serial.println("║            SISTEMA PRONTO!              ║");
-    Serial.println("╚════════════════════════════════════════╝");
+    Serial.println("\n+========================================+");
+    Serial.println("|           SISTEMA PRONTO!              |");
+    Serial.println("+========================================+");
     Serial.printf("\nAcesse: http://%s\n\n", WiFi.localIP().toString().c_str());
 }
 

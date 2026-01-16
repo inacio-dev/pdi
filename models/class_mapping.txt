@@ -1,5 +1,7 @@
 # Classes: 36
 # IMG_SIZE: 64
+# MAX_COUNT: 5
+# Type: multi_char_counting
 0,0
 1,1
 2,2
